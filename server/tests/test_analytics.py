@@ -1,3 +1,8 @@
+from datetime import datetime, timedelta
+
+from models import ProductionTask, db
+
+
 def test_14_financial_analytics(client, init_database, print_test_case):
     # Note: Fixture creates 1 unpaid invoice for $1500. We just paid it in test_11 logic, but fixtures reset per test!
     url = "http://127.0.0.1:5000/api/v1/analytics/financials"
@@ -56,3 +61,48 @@ def test_15_production_analytics(client, init_database, print_test_case):
         actual,
     )
     assert response.status_code == 200
+
+
+def test_16_raw_material_forecast(client, init_database, print_test_case):
+    task = ProductionTask(
+        order_id=1,
+        machine_id=1,
+        material_id=1,
+        status="Completed",
+        progress=100,
+        estimated_springs_produced=1000,
+        scheduled_at=datetime.utcnow() - timedelta(days=3),
+        completed_at=datetime.utcnow() - timedelta(days=2),
+    )
+    db.session.add(task)
+    db.session.commit()
+
+    url = "http://127.0.0.1:5000/api/v1/analytics/raw-material-forecast?horizon_days=30&lookback_days=90&wastage_percent=5"
+    response = client.get(
+        "/api/v1/analytics/raw-material-forecast?horizon_days=30&lookback_days=90&wastage_percent=5"
+    )
+    actual = response.get_json()
+    expected = {
+        "chart_data": {
+            "chart_type": "bar",
+        }
+    }
+
+    print_test_case(
+        16,
+        "Get Raw Material Forecast Analytics",
+        url,
+        "GET",
+        None,
+        200,
+        expected,
+        response.status_code,
+        actual,
+    )
+
+    assert response.status_code == 200
+    assert "top_ten" in actual
+    assert len(actual["top_ten"]) >= 1
+    assert actual["top_ten"][0]["material_name"] == "Steel Wire"
+    assert actual["chart_data"]["chart_type"] == "bar"
+    assert len(actual["chart_data"]["labels"]) >= 1

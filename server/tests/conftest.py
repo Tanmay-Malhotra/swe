@@ -16,6 +16,7 @@ from models import (
 )
 import warnings
 from sqlalchemy.exc import LegacyAPIWarning
+from datetime import datetime, timedelta
 
 warnings.filterwarnings("ignore", category=LegacyAPIWarning)
 
@@ -71,8 +72,11 @@ def client():
 
     with app.test_client() as client:
         with app.app_context():
+            db.session.remove()
+            db.drop_all()
             db.create_all()
             yield client
+            db.session.remove()
             db.drop_all()
 
 
@@ -84,7 +88,14 @@ def init_database():
     )
     spring = SpringMaster(part_number="SP-100", wire_diameter=2.0)
     material = Material(name="Steel Wire", stock_quantity=100.0)
-    machine = Machine(name="Coiler 1", type="Coiling", status="Active")
+    machine = Machine(
+        name="Coiler 1",
+        type="Coiling",
+        status="Active",
+        maintenance_threshold=1000,
+        maintenance_warning_threshold=800,
+        last_maintenance_at=datetime.utcnow() - timedelta(days=7),
+    )
     db.session.add_all([customer, spring, material, machine])
     db.session.commit()
 

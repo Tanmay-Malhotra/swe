@@ -8,6 +8,7 @@ def test_07_schedule_task(client, init_database, print_test_case):
         "material_id": 1,
         "scheduled_at": "2026-05-01T10:00:00",
         "material_required": 20.0,
+        "estimated_springs_produced": 450,
     }
     response = client.post("/api/v1/tasks", json=payload)
     actual = response.get_json()
@@ -38,6 +39,7 @@ def test_08_update_task_status(client, init_database, print_test_case):
             "material_id": 1,
             "scheduled_at": "2026-05-01T10:00:00",
             "material_required": 10.0,
+            "estimated_springs_produced": 300,
         },
     )
 
@@ -69,6 +71,7 @@ def test_09_quality_control(client, init_database, print_test_case):
             "material_id": 1,
             "scheduled_at": "2026-05-01T10:00:00",
             "material_required": 10.0,
+            "estimated_springs_produced": 300,
         },
     )
 

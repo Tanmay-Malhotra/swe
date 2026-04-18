@@ -1,5 +1,6 @@
 from datetime import datetime
 from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy import inspect, text
 from werkzeug.security import generate_password_hash, check_password_hash
 
 db = SQLAlchemy()
@@ -10,6 +11,53 @@ def init_app_db(app):
     db.init_app(app)
     with app.app_context():
         db.create_all()
+        _sync_schema_updates()
+
+
+def _sync_schema_updates():
+    schema_updates = {
+        "machines": {
+            "maintenance_threshold": "INTEGER DEFAULT 10000",
+            "maintenance_warning_threshold": "INTEGER DEFAULT 8000",
+            "last_maintenance_at": "DATETIME",
+        },
+        "production_tasks": {
+            "estimated_springs_produced": "INTEGER DEFAULT 0",
+        },
+    }
+
+    inspector = inspect(db.engine)
+    with db.engine.begin() as connection:
+        for table_name, columns in schema_updates.items():
+            if not inspector.has_table(table_name):
+                continue
+
+            existing_columns = {
+                column["name"] for column in inspect(db.engine).get_columns(table_name)
+            }
+            for column_name, definition in columns.items():
+                if column_name in existing_columns:
+                    continue
+
+                connection.execute(
+                    text(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {definition}")
+                )
+
+        connection.execute(
+            text(
+                "UPDATE machines SET maintenance_threshold = 10000 WHERE maintenance_threshold IS NULL"
+            )
+        )
+        connection.execute(
+            text(
+                "UPDATE machines SET maintenance_warning_threshold = 8000 WHERE maintenance_warning_threshold IS NULL"
+            )
+        )
+        connection.execute(
+            text(
+                "UPDATE production_tasks SET estimated_springs_produced = 0 WHERE estimated_springs_produced IS NULL"
+            )
+        )
 
 
 # --- MODELS ---
@@ -103,6 +151,9 @@ class Machine(db.Model):
     name = db.Column(db.String(100))
     type = db.Column(db.String(50))
     status = db.Column(db.String(50))
+    maintenance_threshold = db.Column(db.Integer, nullable=False, default=10000)
+    maintenance_warning_threshold = db.Column(db.Integer, nullable=False, default=8000)
+    last_maintenance_at = db.Column(db.DateTime)
 
     tasks = db.relationship("ProductionTask", backref="machine", lazy=True)
 
@@ -125,6 +176,7 @@ class ProductionTask(db.Model):
     material_id = db.Column(db.Integer, db.ForeignKey("materials.material_id"))
     status = db.Column(db.String(50), default="Scheduled")
     progress = db.Column(db.Integer, default=0)
+    estimated_springs_produced = db.Column(db.Integer, nullable=False, default=0)
     scheduled_at = db.Column(db.DateTime)
     completed_at = db.Column(db.DateTime)
 

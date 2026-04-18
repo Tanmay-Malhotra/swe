@@ -8,6 +8,8 @@ import {
   ClipboardList,
   TrendingUp,
   Clock,
+  Wrench,
+  Boxes,
 } from "lucide-react";
 
 import {
@@ -32,10 +34,17 @@ import { cn } from "@/lib/utils";
 import { getEnquiries, type Enquiry } from "@/lib/actions/enquiries";
 import { getTasks, updateTaskStatus, type ProductionTask } from "@/lib/actions/tasks";
 import {
+  getMachineMaintenance,
+  recordMachineMaintenance,
+  type MachineMaintenance,
+} from "@/lib/actions/machines";
+import {
   getFinancialAnalytics,
   getProductionAnalytics,
+  getRawMaterialForecast,
   type FinancialAnalytics,
   type ProductionAnalytics,
+  type RawMaterialForecast,
 } from "@/lib/actions/analytics";
 
 // --- Skeleton Components ---
@@ -99,6 +108,8 @@ const TABS = [
   { id: "analytics", label: "Analytics", icon: BarChart },
   { id: "enquiries", label: "Enquiries & Quotes", icon: FileText },
   { id: "production", label: "Production", icon: ClipboardList },
+  { id: "materials", label: "Raw Material Forecast", icon: Boxes },
+  { id: "maintenance", label: "Maintenance", icon: Wrench },
   { id: "quality", label: "Quality Control", icon: CheckCircle },
   { id: "logistics", label: "Shipments", icon: Truck },
 ];
@@ -124,13 +135,63 @@ async function fetchTasks(): Promise<ProductionTask[]> {
   return getTasks();
 }
 
+async function fetchMachineMaintenance(): Promise<MachineMaintenance[]> {
+  return getMachineMaintenance();
+}
+
+async function fetchRawMaterialForecast(): Promise<RawMaterialForecast | null> {
+  return getRawMaterialForecast(30, 90, 5);
+}
+
+function formatDateTime(value: string | null) {
+  if (!value) return "Not recorded";
+
+  return new Intl.DateTimeFormat("en-IN", {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(new Date(value));
+}
+
+function getSeverityClasses(severity: MachineMaintenance["severity"]) {
+  switch (severity) {
+    case "critical":
+      return "border-red-200 bg-red-50 text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300";
+    case "warning":
+      return "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300";
+    case "inactive":
+      return "border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-300";
+    default:
+      return "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300";
+  }
+}
+
+function getSeverityLabel(severity: MachineMaintenance["severity"]) {
+  switch (severity) {
+    case "critical":
+      return "Action required";
+    case "warning":
+      return "Plan service";
+    case "inactive":
+      return "Inactive";
+    default:
+      return "Healthy";
+  }
+}
+
 export function ManagerDashboard() {
   const [activeTab, setActiveTab] = useState("analytics");
+  const [maintenanceUpdatingId, setMaintenanceUpdatingId] = useState<number | null>(null);
 
   // useActionState for each data source
   const [analytics, loadAnalytics, analyticsLoading] = useActionState(fetchAnalytics, null);
   const [enquiries, loadEnquiries, enquiriesLoading] = useActionState(fetchEnquiries, []);
   const [tasks, loadTasks, tasksLoading] = useActionState(fetchTasks, []);
+  const [maintenanceMachines, loadMaintenanceMachines, maintenanceLoading] = useActionState(
+    fetchMachineMaintenance,
+    []
+  );
+  const [rawMaterialForecast, loadRawMaterialForecast, rawMaterialForecastLoading] =
+    useActionState(fetchRawMaterialForecast, null);
 
   // Optimistic task updates (e.g. marking a task status)
   const [optimisticTasks, setOptimisticTask] = useOptimistic(
@@ -154,17 +215,38 @@ export function ManagerDashboard() {
     }
   };
 
+  const handleRecordMaintenance = async (machineId: number) => {
+    setMaintenanceUpdatingId(machineId);
+    try {
+      await recordMachineMaintenance(machineId);
+      loadMaintenanceMachines();
+    } catch (err) {
+      console.error("Failed to record maintenance", err);
+    } finally {
+      setMaintenanceUpdatingId(null);
+    }
+  };
+
   // Fetch data when tab changes
   useEffect(() => {
     if (activeTab === "analytics") loadAnalytics();
     else if (activeTab === "enquiries") loadEnquiries();
     else if (activeTab === "production") loadTasks();
-  }, [activeTab, loadAnalytics, loadEnquiries, loadTasks]);
+    else if (activeTab === "materials") loadRawMaterialForecast();
+    else if (activeTab === "maintenance") loadMaintenanceMachines();
+  }, [activeTab, loadAnalytics, loadEnquiries, loadTasks, loadRawMaterialForecast, loadMaintenanceMachines]);
 
   const isLoading =
     (activeTab === "analytics" && analyticsLoading) ||
     (activeTab === "enquiries" && enquiriesLoading) ||
-    (activeTab === "production" && tasksLoading);
+    (activeTab === "production" && tasksLoading) ||
+    (activeTab === "materials" && rawMaterialForecastLoading) ||
+    (activeTab === "maintenance" && maintenanceLoading);
+
+  const maxForecastSeries = Math.max(
+    ...(rawMaterialForecast?.chart_data.series ?? [0]),
+    1
+  );
 
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-8 p-6 font-sans md:p-10">
@@ -497,6 +579,319 @@ export function ManagerDashboard() {
                   )}
                 </CardContent>
               </Card>
+            )}
+
+            {activeTab === "materials" && (
+              <Card className="border-border/40 bg-background/60 shadow-sm backdrop-blur-xl">
+                <CardHeader>
+                  <CardTitle>Raw Material Forecast</CardTitle>
+                  <CardDescription>
+                    Forecasted inventory requirement from historical spring orders (with 5% wastage).
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-6">
+                  {rawMaterialForecastLoading ? (
+                    <div className="space-y-4">
+                      <Skeleton className="h-24 w-full rounded-xl" />
+                      <Skeleton className="h-80 w-full rounded-xl" />
+                    </div>
+                  ) : rawMaterialForecast ? (
+                    <>
+                      <div className="grid gap-4 md:grid-cols-4">
+                        <div className="rounded-xl border border-border/40 bg-background/80 p-4">
+                          <p className="text-xs font-medium text-muted-foreground">Forecast Horizon</p>
+                          <p className="mt-1 text-lg font-semibold">{rawMaterialForecast.parameters.horizon_days} days</p>
+                        </div>
+                        <div className="rounded-xl border border-border/40 bg-background/80 p-4">
+                          <p className="text-xs font-medium text-muted-foreground">Materials Tracked</p>
+                          <p className="mt-1 text-lg font-semibold">{rawMaterialForecast.summary.materials_tracked}</p>
+                        </div>
+                        <div className="rounded-xl border border-border/40 bg-background/80 p-4">
+                          <p className="text-xs font-medium text-muted-foreground">Total Forecast Requirement</p>
+                          <p className="mt-1 text-lg font-semibold">{rawMaterialForecast.summary.total_forecast_required_kg.toLocaleString()} kg</p>
+                        </div>
+                        <div className="rounded-xl border border-border/40 bg-background/80 p-4">
+                          <p className="text-xs font-medium text-muted-foreground">Recommended Purchase</p>
+                          <p className="mt-1 text-lg font-semibold">{rawMaterialForecast.summary.total_recommended_purchase_kg.toLocaleString()} kg</p>
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl border border-border/40 bg-muted/10 p-5">
+                        <div className="mb-4 flex items-center justify-between gap-3">
+                          <h3 className="text-sm font-semibold text-foreground">
+                            Top 10 Raw Materials by Forecast Requirement
+                          </h3>
+                          <Button size="sm" variant="outline" onClick={() => loadRawMaterialForecast()}>
+                            Refresh
+                          </Button>
+                        </div>
+
+                        <div className="space-y-3">
+                          {rawMaterialForecast.top_ten.length > 0 ? (
+                            rawMaterialForecast.top_ten.map((item) => {
+                              const widthPercent = (item.forecast_required_kg / maxForecastSeries) * 100;
+                              return (
+                                <div key={item.material_id} className="space-y-1">
+                                  <div className="flex items-center justify-between text-sm">
+                                    <span className="font-medium text-foreground">{item.material_name}</span>
+                                    <span className="text-muted-foreground">
+                                      {item.forecast_required_kg.toLocaleString()} kg
+                                    </span>
+                                  </div>
+                                  <div className="h-2 overflow-hidden rounded-full bg-secondary/60">
+                                    <motion.div
+                                      initial={{ width: 0 }}
+                                      animate={{ width: `${Math.max(widthPercent, 2)}%` }}
+                                      transition={{ duration: 0.6, ease: "easeOut" }}
+                                      className={cn(
+                                        "h-full rounded-full",
+                                        item.status === "critical"
+                                          ? "bg-red-500"
+                                          : item.status === "warning"
+                                            ? "bg-amber-500"
+                                            : "bg-emerald-500"
+                                      )}
+                                    />
+                                  </div>
+                                </div>
+                              );
+                            })
+                          ) : (
+                            <p className="text-sm text-muted-foreground">No historical completed orders found for forecasting.</p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="overflow-hidden rounded-lg border border-border/50">
+                        <Table>
+                          <TableHeader className="bg-muted/30">
+                            <TableRow>
+                              <TableHead>Material</TableHead>
+                              <TableHead>Forecast (kg)</TableHead>
+                              <TableHead>Current Stock (kg)</TableHead>
+                              <TableHead>Projected Stock (kg)</TableHead>
+                              <TableHead>Recommended Purchase (kg)</TableHead>
+                              <TableHead>Status</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {rawMaterialForecast.top_ten.map((item) => (
+                              <TableRow key={`row-${item.material_id}`}>
+                                <TableCell className="font-medium">{item.material_name}</TableCell>
+                                <TableCell>{item.forecast_required_kg.toLocaleString()}</TableCell>
+                                <TableCell>{item.current_stock_kg.toLocaleString()}</TableCell>
+                                <TableCell>{item.projected_stock_kg.toLocaleString()}</TableCell>
+                                <TableCell>{item.recommended_purchase_kg.toLocaleString()}</TableCell>
+                                <TableCell>
+                                  <Badge
+                                    className={cn(
+                                      "border",
+                                      item.status === "critical"
+                                        ? "border-red-200 bg-red-50 text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+                                        : item.status === "warning"
+                                          ? "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300"
+                                          : "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300"
+                                    )}
+                                  >
+                                    {item.status}
+                                  </Badge>
+                                </TableCell>
+                              </TableRow>
+                            ))}
+                            {rawMaterialForecast.top_ten.length === 0 && (
+                              <TableRow>
+                                <TableCell colSpan={6} className="h-20 text-center text-muted-foreground">
+                                  No forecast rows available.
+                                </TableCell>
+                              </TableRow>
+                            )}
+                          </TableBody>
+                        </Table>
+                      </div>
+                    </>
+                  ) : (
+                    <p className="text-sm text-muted-foreground">No forecast data available.</p>
+                  )}
+                </CardContent>
+              </Card>
+            )}
+
+            {activeTab === "maintenance" && (
+              <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+                {maintenanceLoading ? (
+                  Array.from({ length: 2 }).map((_, index) => (
+                    <Card
+                      key={index}
+                      className="border-border/40 bg-background/60 shadow-sm backdrop-blur-xl"
+                    >
+                      <CardHeader>
+                        <Skeleton className="h-6 w-40" />
+                        <Skeleton className="h-4 w-64" />
+                      </CardHeader>
+                      <CardContent className="space-y-4">
+                        <Skeleton className="h-20 w-full rounded-xl" />
+                        <Skeleton className="h-24 w-full rounded-xl" />
+                        <Skeleton className="h-10 w-36" />
+                      </CardContent>
+                    </Card>
+                  ))
+                ) : maintenanceMachines.length > 0 ? (
+                  maintenanceMachines.map((machine) => (
+                    <Card
+                      key={machine.machine_id}
+                      className="border-border/40 bg-background/60 shadow-sm backdrop-blur-xl"
+                    >
+                      <CardHeader className="gap-4">
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                          <div>
+                            <CardTitle className="flex items-center gap-2">
+                              <Wrench className="h-5 w-5 text-primary" />
+                              {machine.name}
+                            </CardTitle>
+                            <CardDescription className="mt-1">
+                              {machine.type} machine • {machine.status}
+                            </CardDescription>
+                          </div>
+                          <Badge className={cn("border shadow-sm", getSeverityClasses(machine.severity))}>
+                            {getSeverityLabel(machine.severity)}
+                          </Badge>
+                        </div>
+                      </CardHeader>
+                      <CardContent className="space-y-5">
+                        <div className="grid gap-3 sm:grid-cols-3">
+                          <div className="rounded-xl border border-border/40 bg-muted/20 p-4">
+                            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                              Last maintenance
+                            </p>
+                            <p className="mt-2 text-sm font-semibold text-foreground">
+                              {formatDateTime(machine.last_maintenance_at)}
+                            </p>
+                          </div>
+                          <div className="rounded-xl border border-border/40 bg-muted/20 p-4">
+                            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                              Scheduled maintenance
+                            </p>
+                            <p className="mt-2 text-sm font-semibold text-foreground">
+                              {machine.scheduled_maintenance_at
+                                ? formatDateTime(machine.scheduled_maintenance_at)
+                                : machine.severity === "critical"
+                                  ? "Due immediately"
+                                  : "Pending more production data"}
+                            </p>
+                          </div>
+                          <div className="rounded-xl border border-border/40 bg-muted/20 p-4">
+                            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                              Estimated output used
+                            </p>
+                            <p className="mt-2 text-sm font-semibold text-foreground">
+                              {machine.usage_since_maintenance.toLocaleString()} / {machine.maintenance_threshold.toLocaleString()} springs
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="rounded-xl border border-border/40 bg-background/80 p-4">
+                          <div className="mb-3 flex items-center justify-between gap-3 text-sm">
+                            <span className="font-medium text-foreground">Maintenance threshold</span>
+                            <span className="text-muted-foreground">
+                              {machine.utilization_percent}% utilized • {machine.remaining_capacity.toLocaleString()} springs left
+                            </span>
+                          </div>
+                          <div className="h-2 overflow-hidden rounded-full bg-secondary/50">
+                            <motion.div
+                              initial={{ width: 0 }}
+                              animate={{ width: `${Math.min(machine.utilization_percent, 100)}%` }}
+                              transition={{ duration: 0.5, ease: "easeOut" }}
+                              className={cn(
+                                "h-full rounded-full",
+                                machine.severity === "critical"
+                                  ? "bg-red-500"
+                                  : machine.severity === "warning"
+                                    ? "bg-amber-500"
+                                    : machine.severity === "inactive"
+                                      ? "bg-slate-500"
+                                      : "bg-emerald-500"
+                              )}
+                            />
+                          </div>
+                          <p className="mt-3 text-sm text-muted-foreground">
+                            Warning threshold starts at {machine.maintenance_warning_threshold.toLocaleString()} estimated springs.
+                          </p>
+                        </div>
+
+                        <div className="rounded-xl border border-border/40 bg-muted/10 p-4">
+                          <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                            Action needed
+                          </p>
+                          <p className="mt-2 text-sm font-medium text-foreground">
+                            {machine.action_needed}
+                          </p>
+                        </div>
+
+                        <div className="space-y-3">
+                          <div className="flex items-center justify-between gap-3">
+                            <h3 className="text-sm font-semibold text-foreground">
+                              Assigned products
+                            </h3>
+                            <span className="text-xs text-muted-foreground">
+                              {machine.active_assignments.length} active assignment{machine.active_assignments.length === 1 ? "" : "s"}
+                            </span>
+                          </div>
+                          {machine.active_assignments.length > 0 ? (
+                            <div className="space-y-2">
+                              {machine.active_assignments.map((assignment) => (
+                                <div
+                                  key={assignment.task_id}
+                                  className="flex flex-col gap-2 rounded-xl border border-border/40 bg-background/80 p-3 sm:flex-row sm:items-center sm:justify-between"
+                                >
+                                  <div>
+                                    <p className="text-sm font-medium text-foreground">
+                                      {assignment.part_number || `Order #${assignment.order_id}`}
+                                    </p>
+                                    <p className="text-xs text-muted-foreground">
+                                      Task #{assignment.task_id} • {assignment.estimated_springs_produced.toLocaleString()} estimated springs
+                                    </p>
+                                  </div>
+                                  <Badge variant="outline" className="w-fit bg-background shadow-sm">
+                                    {assignment.status} • {assignment.progress}%
+                                  </Badge>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <div className="rounded-xl border border-dashed border-border/50 bg-muted/10 p-4 text-sm text-muted-foreground">
+                              No products are currently assigned to this machine.
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex justify-end">
+                          <Button
+                            size="sm"
+                            onClick={() => handleRecordMaintenance(machine.machine_id)}
+                            disabled={maintenanceUpdatingId === machine.machine_id}
+                          >
+                            {maintenanceUpdatingId === machine.machine_id
+                              ? "Saving..."
+                              : "Mark maintenance complete"}
+                          </Button>
+                        </div>
+                      </CardContent>
+                    </Card>
+                  ))
+                ) : (
+                  <Card className="border-border/40 bg-background/60 shadow-sm backdrop-blur-xl xl:col-span-2">
+                    <CardHeader>
+                      <CardTitle>Machine maintenance</CardTitle>
+                      <CardDescription>
+                        Maintenance notifications appear here once machines are configured.
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent className="flex h-40 items-center justify-center border-t border-border/40 bg-muted/10 text-sm text-muted-foreground">
+                      No maintenance data available.
+                    </CardContent>
+                  </Card>
+                )}
+              </div>
             )}
 
             {(activeTab === "quality" || activeTab === "logistics") && (

@@ -54,6 +54,13 @@ def seed_database():
         m1 = Machine(name="CNC Coiler A", type="Coiling", status="Active")
         m2 = Machine(name="Grinder B", type="Grinding", status="Active")
 
+        m1.maintenance_threshold = 12000
+        m1.maintenance_warning_threshold = 9000
+        m1.last_maintenance_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=14)
+        m2.maintenance_threshold = 8000
+        m2.maintenance_warning_threshold = 6000
+        m2.last_maintenance_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=10)
+
         mat1 = Material(
             name="SS-304 Wire", specification="2.5mm roll", stock_quantity=500.0
         )
@@ -107,6 +114,7 @@ def seed_database():
             machine_id=m1.machine_id,
             material_id=mat1.material_id,
             status="Completed",
+            estimated_springs_produced=5200,
             scheduled_at=dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=8),
             completed_at=dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7),
         )
@@ -115,6 +123,7 @@ def seed_database():
             machine_id=m2.machine_id,
             material_id=mat1.material_id,
             status="Completed",
+            estimated_springs_produced=6800,
             scheduled_at=dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=6),
             completed_at=dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=5),
         )

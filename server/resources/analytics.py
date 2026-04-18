@@ -1,5 +1,8 @@
+from datetime import datetime, timedelta
+
+from flask import request
 from flask_restful import Resource
-from models import Invoice, Machine, ProductionTask, Order, db
+from models import Invoice, Machine, Material, ProductionTask, Order, db
 from sqlalchemy import func
 
 
@@ -118,4 +121,140 @@ class ProductionAnalyticsAPI(Resource):
                 "data": task_counts,
             },
             "production_pipeline": {"chart_type": "pie", "data": pipeline_status},
+        }, 200
+class RawMaterialForecastAPI(Resource):
+    def get(self):
+        """
+        Forecast raw material inventory requirement from historical spring production
+        ---
+        tags:
+          - Analytics (Epic 6)
+        parameters:
+          - in: query
+            name: horizon_days
+            type: integer
+            required: false
+            default: 30
+            description: Number of future days to forecast
+          - in: query
+            name: lookback_days
+            type: integer
+            required: false
+            default: 90
+            description: Number of historical days to use for trend calculation
+          - in: query
+            name: wastage_percent
+            type: number
+            required: false
+            default: 5
+            description: Additional wastage percentage to apply on calculated consumption
+        responses:
+          200:
+            description: Forecast summary and top-10 raw material chart data
+        """
+        horizon_days = max(int(request.args.get("horizon_days", 30)), 1)
+        lookback_days = max(int(request.args.get("lookback_days", 90)), 1)
+        wastage_percent = max(float(request.args.get("wastage_percent", 5)), 0)
+
+        now = datetime.utcnow()
+        start_date = now - timedelta(days=lookback_days)
+        wastage_multiplier = 1 + (wastage_percent / 100)
+
+        historical_tasks = (
+            ProductionTask.query.filter(
+                ProductionTask.status == "Completed",
+                ProductionTask.completed_at.isnot(None),
+                ProductionTask.completed_at >= start_date,
+            )
+            .order_by(ProductionTask.completed_at.asc())
+            .all()
+        )
+
+        usage_by_material = {}
+        for task in historical_tasks:
+            if not task.material_id:
+                continue
+
+            estimated_springs = task.estimated_springs_produced or 0
+            if estimated_springs <= 0:
+                continue
+
+            wire_diameter = (
+                task.order.spring.wire_diameter
+                if task.order and task.order.spring and task.order.spring.wire_diameter
+                else 1.0
+            )
+
+            # Notebook-aligned proxy logic:
+            # base material use is derived from historical produced springs with diameter factor,
+            # and then wastage is applied as a multiplicative uplift.
+            base_material_kg = estimated_springs * max(float(wire_diameter) * 0.01, 0.01)
+            adjusted_material_kg = base_material_kg * wastage_multiplier
+
+            usage_by_material[task.material_id] = (
+                usage_by_material.get(task.material_id, 0) + adjusted_material_kg
+            )
+
+        material_rows = []
+        materials = Material.query.order_by(Material.name.asc()).all()
+
+        for material in materials:
+            historical_consumed_kg = usage_by_material.get(material.material_id, 0.0)
+            avg_daily_consumption_kg = historical_consumed_kg / lookback_days
+            forecast_required_kg = avg_daily_consumption_kg * horizon_days
+            current_stock_kg = float(material.stock_quantity or 0.0)
+            projected_stock_kg = current_stock_kg - forecast_required_kg
+            safety_stock_kg = avg_daily_consumption_kg * 14  # 2-week rolling buffer
+            recommended_purchase_kg = max(forecast_required_kg - current_stock_kg, 0.0)
+
+            if projected_stock_kg < 0:
+                status = "critical"
+            elif projected_stock_kg < safety_stock_kg:
+                status = "warning"
+            else:
+                status = "healthy"
+
+            material_rows.append(
+                {
+                    "material_id": material.material_id,
+                    "material_name": material.name,
+                    "historical_consumed_kg": round(historical_consumed_kg, 2),
+                    "avg_daily_consumption_kg": round(avg_daily_consumption_kg, 3),
+                    "forecast_required_kg": round(forecast_required_kg, 2),
+                    "current_stock_kg": round(current_stock_kg, 2),
+                    "projected_stock_kg": round(projected_stock_kg, 2),
+                    "safety_stock_kg": round(safety_stock_kg, 2),
+                    "recommended_purchase_kg": round(recommended_purchase_kg, 2),
+                    "status": status,
+                }
+            )
+
+        material_rows.sort(key=lambda item: item["forecast_required_kg"], reverse=True)
+        top_ten = material_rows[:10]
+
+        return {
+            "parameters": {
+                "horizon_days": horizon_days,
+                "lookback_days": lookback_days,
+                "wastage_percent": wastage_percent,
+            },
+            "summary": {
+                "materials_tracked": len(material_rows),
+                "total_forecast_required_kg": round(
+                    sum(item["forecast_required_kg"] for item in material_rows), 2
+                ),
+                "total_current_stock_kg": round(
+                    sum(item["current_stock_kg"] for item in material_rows), 2
+                ),
+                "total_recommended_purchase_kg": round(
+                    sum(item["recommended_purchase_kg"] for item in material_rows), 2
+                ),
+            },
+            "materials": material_rows,
+            "top_ten": top_ten,
+            "chart_data": {
+                "chart_type": "bar",
+                "labels": [item["material_name"] for item in top_ten],
+                "series": [item["forecast_required_kg"] for item in top_ten],
+            },
         }, 200
